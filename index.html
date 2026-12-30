@@ -38,6 +38,9 @@ input,select,textarea{font-size:16px;background:var(--bg);border:1.5px solid var
 .dnav span{font-weight:600;min-width:120px;text-align:center}
 .tabs{display:flex;gap:6px;margin-top:14px;overflow-x:auto}
 .hero[hidden],.dnav[hidden]{display:none}
+.syncb{background:rgba(255,255,255,.16);color:#fff;font-size:13px;font-weight:600;min-height:36px;padding:0 12px;border-radius:999px;max-width:46vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.syncb.bad{background:var(--sun);color:#1a1400}
+[hidden]{display:none!important}
 .tabs a{color:#fff;text-decoration:none;padding:9px 12px;font-size:15px;border-radius:999px;font-weight:600;white-space:nowrap;background:rgba(255,255,255,.12)}
 .tabs a[aria-current]{background:#fff;color:var(--blue)}
 .hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:28px;align-items:center;margin-top:22px}
@@ -60,7 +63,7 @@ input,select,textarea{font-size:16px;background:var(--bg);border:1.5px solid var
   <div class="wrap">
     <div class="top">
       <h1>Bite<b>Log</b></h1>
-      <div class="dnav"><button id="prev" aria-label="Previous day">‹</button><span id="dlabel">Today</span><button id="next" aria-label="Next day">›</button></div>
+      <button id="syncBtn" class="syncb" hidden></button><div class="dnav"><button id="prev" aria-label="Previous day">‹</button><span id="dlabel">Today</span><button id="next" aria-label="Next day">›</button></div>
     </div>
     <nav class="tabs" id="tabs">
       <a href="#today">Today</a><a href="#history">History</a><a href="#progress">Progress</a><a href="#insights">Insights</a><a href="#settings">Settings</a>
@@ -283,6 +286,15 @@ details.box summary{cursor:pointer;font:700 20px Outfit,sans-serif;min-height:32
       <p class="note" id="keyOut">The key is stored only in this browser on this device and is sent only to OpenAI. Set a monthly usage limit in your OpenAI account. Use gpt-6.1-terra if recognition isn't accurate enough.</p>
     </div>
     <div class="box">
+      <h3>Sync with GitHub</h3>
+      <label class="fld"><span>Private data repository (owner/name)</span><input id="ghRepo" placeholder="yourname/bitelog-data" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="fld"><span>Fine-grained access token</span><input id="ghToken" type="password" autocomplete="off" placeholder="github_pat_..."></label>
+      <button id="ghConnect" class="pri" style="width:100%">Connect and sync</button>
+      <div class="row"><button id="ghNow" hidden>Sync now</button><button id="ghDisc" class="danger" hidden>Disconnect</button></div>
+      <p class="note" id="ghOut">Not connected. Your log is stored on this device only.</p>
+      <p class="note">Use the same repository and token on your phone and laptop. The token is stored only in this browser. Give it access to this one repository, with Contents set to Read and write.</p>
+    </div>
+    <div class="box">
       <h3>"Did you know?" pop-ups</h3>
       <label class="fld"><span>Show one every</span><select id="toastMin"><option value="0">Off</option><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="15">15 minutes</option></select></label>
       <p class="note">In the morning they lean toward focus tips. In the evening they lean toward cravings and sleep.</p>
@@ -440,26 +452,43 @@ function ingest(id,o){
   else if(o.type==='meal'){S.meals.set(id,{...o,items:(o.items||[]).map(i=>({...i}))})}
   else if(o.type==='bout'){S.bouts.set(id,{...o})}
   else if(o.type==='weight'){S.weights.set(id,{...o})}
+  else if(o.type==='deleted'){S.meals.delete(id);S.bouts.delete(id);S.weights.delete(id)}
+}
+const ALL=new Map();
+function partOf(id,o){
+  if(!o)return null;
+  if(o.type==='deleted')return o.part||null;
+  if(o.type==='meal')return 'meals/'+String(o.date||'0000-00').slice(0,7)+'.json';
+  if(o.type==='weight')return 'weights.json';
+  if(o.type==='bout')return 'bouts.json';
+  if(o.type==='settings')return 'settings.json';
+  return null;
+}
+function storeLocal(id,obj){
+  ALL.set(id,obj);ingest(id,obj);
+  if(!idb)return Promise.resolve();
+  return tx('readwrite',st=>st.put(obj,id)).catch(e=>setStatus('Could not save: '+(e?.message||e)));
 }
 async function put(id,obj){
-  ingest(id,obj);render();
-  if(idb){try{await tx('readwrite',st=>st.put(obj,id))}catch(e){setStatus('Could not save: '+(e?.message||e))}}
+  obj={...obj,updatedAt:Date.now()};
+  const p=storeLocal(id,obj);render();markDirty(partOf(id,obj));await p;
 }
 async function del(id){
-  S.meals.delete(id);S.bouts.delete(id);S.weights.delete(id);render();
-  if(idb){try{await tx('readwrite',st=>st.delete(id))}catch{}}
+  const part=partOf(id,ALL.get(id));
+  const p=storeLocal(id,{type:'deleted',part,updatedAt:Date.now()});render();markDirty(part);await p;
 }
 async function boot(){
   try{
     idb=await idbOpen();
     const keys=await tx('readonly',st=>st.getAllKeys()),vals=await tx('readonly',st=>st.getAll());
-    keys.forEach((k,i)=>ingest(k,vals[i]));
+    keys.forEach((k,i)=>{ALL.set(k,vals[i]);ingest(k,vals[i])});
     $('#saveMode').textContent='Saved on this device. Use Export backup regularly, and Import to move your log to another device.';
     try{navigator.storage?.persist?.()}catch{}
   }catch{
     memOnly=true;$('#saveMode').textContent='This browser is blocking storage (private mode?). Entries will be lost when you close it.';
   }
   S.mode='local';render(true);
+  sync(true);
 }
 function setStatus(t){$('#status').textContent=t}
 let setT;function saveSettings(){clearTimeout(setT);setT=setTimeout(()=>put('settings',{...S.settings,type:'settings'}),600)}
@@ -473,7 +502,7 @@ function render(full){
   renderToday();
   if(S.tab==='history')renderHistory();
   if(S.tab==='progress'&&!$('#v-progress').contains(document.activeElement))renderProgress();
-  if(full&&!$('#v-settings').contains(document.activeElement))renderSettings();
+  if(full&&!($('#v-settings').contains(document.activeElement)&&/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)))renderSettings();
 }
 function renderToday(){
   const k=S.view,t=today(),list=dayMeals(k),T=totals(list),tg=targetFor(k);
@@ -988,8 +1017,127 @@ document.addEventListener('click',async e=>{
     catch(err){box.innerHTML=`<p class="mut">${esc(aiErr(err))}</p>`}}
 });
 
+
+/* ---------- GitHub sync ---------- */
+const GHK='bitelog.gh';
+const lsJ=(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v??d}catch{return d}};
+const lsS=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const gh=()=>lsJ(GHK,null);
+const GHAPI=(()=>{try{return localStorage.getItem('bitelog.ghapi')}catch{return null}})()||'https://api.github.com';
+let dirty=new Set(lsJ('bitelog.dirty',[])),shas=lsJ('bitelog.shas',{}),lastPull=0,syncing=null,again=false,repoEmpty=false,pushT;
+const saveSyncState=()=>{lsS('bitelog.dirty',[...dirty]);lsS('bitelog.shas',shas)};
+function markDirty(p){if(!p)return;dirty.add(p);saveSyncState();schedPush()}
+function schedPush(){if(!gh())return;clearTimeout(pushT);pushT=setTimeout(()=>sync(false),2500)}
+function setSync(t,bad){const b=$('#syncBtn');if(b){b.hidden=!gh();b.textContent=t;b.classList.toggle('bad',!!bad)}const o=$('#ghOut');if(o&&gh())o.textContent=t}
+async function api(path,opt={}){
+  const g=gh();
+  return fetch(GHAPI+'/repos/'+g.repo+path,{cache:'no-store',method:opt.method||'GET',body:opt.body,headers:{Authorization:'Bearer '+g.token,'X-GitHub-Api-Version':'2022-11-28',Accept:opt.raw?'application/vnd.github.raw+json':'application/vnd.github+json',...(opt.body?{'Content-Type':'application/json'}:{})}});
+}
+async function httpErr(res){let m='';try{m=(await res.json())?.message||''}catch{}return {status:res.status,message:m}}
+function syncErr(e){
+  if(e instanceof TypeError)return 'Offline. Changes will sync when you\'re back online.';
+  if(e?.status===401)return 'GitHub rejected the token. Create a new one and reconnect.';
+  if(e?.status===403)return 'GitHub refused: '+(e.message||'permission denied')+'. Check that the token has Contents: Read and write on this repo.';
+  if(e?.status===404)return 'Repository not found, or the token can\'t access it.';
+  return 'Sync problem: '+(e?.message||'unknown error');
+}
+const b64=str=>{const by=new TextEncoder().encode(str);let bin='';for(let i=0;i<by.length;i+=0x8000)bin+=String.fromCharCode.apply(null,by.subarray(i,i+0x8000));return btoa(bin)};
+const PATHRE=/^(meals\/\d{4}-\d{2}|weights|bouts|settings)\.json$/;
+async function mergeFile(path,sha){
+  const res=await api('/contents/'+path+'?ref='+encodeURIComponent(gh().branch),{raw:true});
+  if(res.status===404){delete shas[path];saveSyncState();return}
+  if(!res.ok)throw await httpErr(res);
+  let data;try{data=JSON.parse(await res.text())}catch{data={}}
+  const docs=data?.docs&&typeof data.docs==='object'?data.docs:{};
+  let changed=false;
+  for(const [id,rd] of Object.entries(docs)){
+    if(!rd||typeof rd!=='object'||!['meal','weight','bout','settings','deleted'].includes(rd.type))continue;
+    const ld=ALL.get(id),ru=+rd.updatedAt||0,lu=+ld?.updatedAt||0;
+    if(!ld||ru>lu){await storeLocal(id,rd);changed=true}
+    else if(lu>ru)dirty.add(path);
+  }
+  for(const [id,ld] of ALL)if(partOf(id,ld)===path&&!(id in docs))dirty.add(path);
+  if(sha)shas[path]=sha;saveSyncState();
+  if(changed)render(true);
+}
+async function pull(){
+  const g=gh();
+  const res=await api('/git/trees/'+encodeURIComponent(g.branch)+'?recursive=1');
+  if(res.status===409||res.status===404){
+    const rr=await api('');if(!rr.ok)throw await httpErr(rr);
+    repoEmpty=true;lastPull=Date.now();return;
+  }
+  if(!res.ok)throw await httpErr(res);
+  repoEmpty=false;
+  const j=await res.json();
+  for(const f of (j.tree||[])){if(f.type!=='blob'||!PATHRE.test(f.path)||shas[f.path]===f.sha)continue;await mergeFile(f.path,f.sha)}
+  lastPull=Date.now();
+}
+async function push(){
+  for(const path of [...dirty]){
+    let ok=false;
+    for(let attempt=0;attempt<4&&!ok;attempt++){
+      const docs={};for(const [id,d] of ALL)if(partOf(id,d)===path)docs[id]=d;
+      const body={message:'BiteLog: update '+path,content:b64(JSON.stringify({app:'bitelog',v:1,docs}))};
+      if(!repoEmpty)body.branch=gh().branch;
+      if(shas[path])body.sha=shas[path];
+      const res=await api('/contents/'+path,{method:'PUT',body:JSON.stringify(body)});
+      if(res.ok){const j=await res.json();shas[path]=j?.content?.sha;dirty.delete(path);repoEmpty=false;saveSyncState();ok=true;break}
+      if(res.status===409||res.status===422){
+        const m=await api('/contents/'+path+'?ref='+encodeURIComponent(gh().branch));
+        if(m.ok){const mj=await m.json();await mergeFile(path,mj.sha)}else if(m.status===404){delete shas[path];saveSyncState()}
+        continue;
+      }
+      throw await httpErr(res);
+    }
+    if(!ok)throw {message:'kept conflicting with another device, will retry'};
+  }
+}
+function sync(force){
+  if(!gh()){setSync('');return Promise.resolve()}
+  if(syncing){again=true;return syncing}
+  syncing=(async()=>{
+    try{
+      setSync('Syncing…');
+      if(force||Date.now()-lastPull>15000)await pull();
+      await push();
+      setSync('Synced '+hhmm(new Date()));
+    }catch(e){setSync(syncErr(e),true)}
+    finally{syncing=null;if(again){again=false;sync(false)}}
+  })();
+  return syncing;
+}
+addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')sync(false);else if(dirty.size)sync(false)});
+addEventListener('online',()=>sync(true));
+function renderGh(){
+  const g=gh();
+  $('#ghRepo').value=g?.repo||$('#ghRepo').value;if(g&&!$('#ghToken').value)$('#ghToken').value=g.token;
+  $('#ghDisc').hidden=!g;$('#ghNow').hidden=!g;
+  if(!g)$('#ghOut').textContent='Not connected. Your log is stored on this device only.';
+}
+$('#ghConnect').addEventListener('click',async()=>{
+  const repo=$('#ghRepo').value.trim().replace(/^https:\/\/github\.com\//,'').replace(/\.git$/,'').replace(/\/$/,''),token=$('#ghToken').value.trim();
+  if(!/^[\w.-]+\/[\w.-]+$/.test(repo)||!token){$('#ghOut').textContent='Enter the repository as owner/name, plus your token.';return}
+  const prev=gh();lsS(GHK,{repo,token,branch:'main'});$('#ghOut').textContent='Checking repository…';
+  let res;try{res=await api('')}catch(e){lsS(GHK,prev);$('#ghOut').textContent=syncErr(e);return}
+  if(!res.ok){const e=await httpErr(res);lsS(GHK,prev);$('#ghOut').textContent=syncErr(e);return}
+  const j=await res.json();
+  if(!j.private){lsS(GHK,prev);$('#ghOut').textContent='That repository is public, so anyone could read your food log. Make it private on GitHub (Settings → General → Danger Zone), then connect again.';return}
+  lsS(GHK,{repo,token,branch:j.default_branch||'main'});
+  if(!prev||prev.repo!==repo){shas={};for(const [id,d] of ALL){const p=partOf(id,d);if(p)dirty.add(p)}saveSyncState()}
+  renderGh();await sync(true);
+});
+$('#ghNow').addEventListener('click',()=>sync(true));
+$('#syncBtn').addEventListener('click',()=>sync(true));
+let ghDiscArm=false;
+$('#ghDisc').addEventListener('click',()=>{
+  if(!ghDiscArm){ghDiscArm=true;$('#ghDisc').textContent='Tap again to disconnect';return}
+  ghDiscArm=false;$('#ghDisc').textContent='Disconnect';lsS(GHK,null);lsS('bitelog.shas',null);shas={};$('#ghToken').value='';renderGh();setSync('');
+});
+
 /* ---------- start ---------- */
 function start(){
+  renderGh();setSync(gh()?'Not synced yet':'');
   route();render(true);boot();schedToast();
   setTimeout(()=>{if(S.settings.toastMin>0)showTip()},9000);
   checkRem();setInterval(()=>{checkRem();renderToday()},30000);
